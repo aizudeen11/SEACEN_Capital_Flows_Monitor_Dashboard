@@ -132,18 +132,54 @@ TAIWAN = "Chinese Taipei"
 # ---------------------------------------------------------------------------
 
 GDP_FIRST_YEAR = 2022
-# Rows at the top of the GDP sheet that describe each column rather than hold data.
-GDP_METADATA_ROWS = ["Unit", "Source", "Last Update Time"]
 GDP_IMF_NAMES = {
     "CHN": "China", "HKG": "Hong Kong", "IDN": "Indonesia", "IND": "India",
     "KOR": "Korea", "MYS": "Malaysia", "MNG": "Mongolia", "PHL": "Philippines",
     "SGP": "Singapore", "THA": "Thailand", "TWN": TAIWAN, "VNM": "Vietnam",
 }
-# GDP sheet columns holding levels (turned into YoY growth) vs growth rates already.
-GDP_LEVEL_COLUMNS = ["China", "India", "Malaysia", "Mongolia", "Philippines", "Taiwan (China)", "Thailand"]
-GDP_RATE_COLUMNS = ["Hong Kong SAR (China)", "Indonesia", "South Korea", "Singapore", "Vietnam"]
+# Economy columns of the GDP sheet (as spelled there). How each is read comes
+# from its "Unit" row: "%" is already YoY growth, "Prev Year=100" is an index
+# (105.2 = 5.2% growth), and any other unit (e.g. "MYR mn") is a real GDP
+# level turned into YoY growth.
+GDP_COLUMNS = [
+    "China", "Hong Kong SAR (China)", "India", "Indonesia", "South Korea", "Malaysia",
+    "Mongolia", "Philippines", "Singapore", "Taiwan (China)", "Thailand", "Vietnam",
+]
 ASEAN5_GDP = ["Indonesia", "Malaysia", "Philippines", "Thailand", "Vietnam"]
 ADVANCED_ASIA_GDP = ["Hong Kong", "Korea", "Singapore", TAIWAN]
+
+
+def read_gdp_sheet(path: Path = RAW_PATH) -> tuple[pd.DataFrame, pd.Series]:
+    """
+    The GDP sheet's data as (values with dates as rows and economies as
+    columns, each economy's Unit). The sheet can hold several CEIC downloads
+    side by side; each starts with a "Region" column holding its own dates
+    and header rows (Unit, Source, ...), which need not line up with the
+    other downloads', so each block is read on its own and joined by date.
+    """
+    raw = pd.read_excel(path, sheet_name="GDP", header=None)
+    header = raw.iloc[1]
+    starts = [i for i, name in enumerate(header) if name == "Region"]
+    if not starts:
+        raise ValueError(f"GDP sheet: no 'Region' column found in row 2 of {path}")
+
+    blocks, units = [], []
+    for start, end in zip(starts, [*starts[1:], raw.shape[1]]):
+        block = raw.iloc[2:, start:end]
+        block.columns = header.iloc[start:end]
+        block = block.loc[:, block.columns.notna()]
+        labels = block.iloc[:, 0]
+        is_date = labels.map(lambda v: isinstance(v, (datetime, pd.Timestamp)))
+        units.append(block[labels == "Unit"].iloc[0, 1:])
+        data = block[is_date].set_index(pd.DatetimeIndex(labels[is_date]).rename("Date"))
+        blocks.append(data.iloc[:, 1:].apply(pd.to_numeric, errors="coerce"))
+
+    values = pd.concat(blocks, axis=1).sort_index()
+    units = pd.concat(units).astype(str).str.strip()
+    duplicated = values.columns[values.columns.duplicated()].unique().tolist()
+    if duplicated:
+        raise ValueError(f"GDP sheet: these economies appear more than once: {duplicated}")
+    return values, units
 
 
 def gdp_growth(path: Path = RAW_PATH) -> pd.DataFrame:
@@ -160,16 +196,16 @@ def gdp_growth(path: Path = RAW_PATH) -> pd.DataFrame:
         {f"{q}Q{year}": annual[year] for year in annual.columns for q in range(1, 5)}, axis=1
     )
 
-    df = pd.read_excel(path, sheet_name="GDP", header=1)
-    df = df[~df["Region"].isin(GDP_METADATA_ROWS)]
-    df = (
-        df[df.columns[:13]]
-        .rename(columns={"Region": "Date"})
-        .set_index("Date")
-        .apply(pd.to_numeric, errors="coerce")
-    )
-    levels = df[GDP_LEVEL_COLUMNS].apply(lambda x: ((x / x.shift(4)) - 1) * 100)
-    growth = pd.concat([df[GDP_RATE_COLUMNS], levels], axis=1).reset_index()
+    values, units = read_gdp_sheet(path)
+    df, units = values[GDP_COLUMNS], units[GDP_COLUMNS]
+    rate_columns = [c for c in GDP_COLUMNS if units[c] == "%"]
+    index_columns = [c for c in GDP_COLUMNS if units[c] == "Prev Year=100"]
+    level_columns = [c for c in GDP_COLUMNS if c not in rate_columns + index_columns]
+    # Levels -> YoY against the same date a year earlier (matched by date, not row).
+    year_ago = df[level_columns].shift(freq=pd.DateOffset(years=1)).reindex(df.index)
+    levels = (df[level_columns] / year_ago - 1) * 100
+    growth = pd.concat([df[rate_columns], df[index_columns] - 100, levels], axis=1)
+    growth = growth[GDP_COLUMNS].reset_index()
     dates = pd.to_datetime(growth["Date"]) + pd.offsets.MonthEnd(0)
     growth["Date"] = [f"{(d.month - 1) // 3 + 1}Q{d.year}" for d in dates]
 

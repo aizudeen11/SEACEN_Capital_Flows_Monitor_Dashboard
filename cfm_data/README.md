@@ -259,9 +259,15 @@ Sizes and latest periods are as of the latest upload (<!--live:*:updated-->28 Oc
 
 #### GDP growth (`gdp_growth`)
 
-1. **Growth rates.** The `GDP` sheet holds levels for China, India, Malaysia, Mongolia, the Philippines, Chinese Taipei and Thailand. These become YoY growth (each quarter vs the same quarter a year earlier). For Hong Kong, Indonesia, South Korea, Singapore and Vietnam the sheet already holds growth rates.
-2. **Weights.** Annual PPP GDP from the IMF WEO, used as the weight for all four quarters of that year, from 2022 to the current year.
-3. **Groups.**
+1. **Reading the sheet.** `read_gdp_sheet()` reads the `GDP` sheet. It can hold several CEIC downloads side by side (e.g. one for most economies and one for Vietnam). Each download starts with a `Region` column holding its own dates and header rows, which need not line up with the others, so each is read on its own and they're joined by date. An economy must appear only once across the sheet. The 12 economy columns used are listed in `GDP_COLUMNS`.
+2. **Growth rates.** Each economy's `Unit` row decides how its column is read.
+   - `%`: the column already holds YoY growth rates.
+   - `Prev Year=100`: an index against the same quarter a year earlier; growth = value − 100 (105.2 is 5.2%).
+   - Any other unit (e.g. `MYR mn`): GDP levels, which become YoY growth (each quarter vs the same quarter a year earlier). The levels must be real (constant-price) GDP: nominal levels give nominal growth.
+
+   Each series must be single-quarter growth, not year-to-date: a year-to-date series makes every quarter after the first show cumulative growth instead.
+3. **Weights.** Annual PPP GDP from the IMF WEO, used as the weight for all four quarters of that year, from 2022 to the current year.
+4. **Groups.**
    - **Asia:** PPP-weighted average of all 12 economies.
    - **ASEAN-5:** Indonesia, Malaysia, Philippines, Thailand, Vietnam.
    - **Asian Advanced Economies:** Hong Kong, Korea, Singapore, Chinese Taipei.
@@ -359,7 +365,7 @@ The forecast years (last, this and next year) and the GDP weights' last year fol
 | `ValueError: ... did not return an Excel file; the IIF link may have changed` | IIF moved or renamed its portfolio flows file | Find the new link on iif.com and update `IIF_FLOWS_URL` |
 | `HTTPError 404` from `api.imf.org` | The IMF released a new WEO dataflow version and retired `9.0.0` | Update the version in `IMF_WEO_URL` |
 | `KeyError` with a sheet name (e.g. `'Worksheet named 'GDP' not found'`) | A sheet was renamed | Rename it back, or update the `sheet_name=` in the function |
-| `KeyError` with an economy or column name | A column header changed in a download (e.g. CEIC renamed a series) | Update the matching constant: `GDP_LEVEL_COLUMNS` / `GDP_RATE_COLUMNS`, `FX_REGIONS`, `FSI_STOCK_KEYS` / `FSI_FINANCIAL_KEYS`, `FSI_COUNTRIES`, `FORECAST_IMF_CODES` |
+| `KeyError` with an economy or column name | A column header changed in a download (e.g. CEIC renamed a series) | Update the matching constant: `GDP_COLUMNS`, `FX_REGIONS`, `FSI_STOCK_KEYS` / `FSI_FINANCIAL_KEYS`, `FSI_COUNTRIES`, `FORECAST_IMF_CODES` |
 | `StopIteration` in `stock_price_index` or `_read_monthly_sheet` | The `.DESC` (Vietnam stock block) or `Region` header row is missing | Restore the header row in the sheet |
 | `ValueError: could not convert string to float` in the FSI or forecasts | A row was added to or removed from the top of a sheet, so a text row is read as data | See the layout assumptions below |
 | `ModuleNotFoundError: No module named 'arch'` | `arch` isn't installed in the Python being used | `pip install arch` |
@@ -387,11 +393,12 @@ These are worth checking whenever the data is refreshed:
 2. **FSI cutoff filling.** Any FSI input that's behind (e.g. China's reserves, ORA) repeats its last value up to the cutoff. Those months' FSI is partly carried-forward data. Check `fsi_missing` before publishing.
 3. **FX counts a missing month as 0.** If an exchange rate is missing in the first or last month of a year, the "change" becomes ±100% or the full level. Bond yields and stocks skip missing months instead. Changing FX to match them is a two-line fix in `forex_exchange()`.
 4. **Vietnam CPI comes from two sources.** Before Nov 2025 it's from `VN CPI`; from Nov 2025 it's from `Inflation`. If both are updated inconsistently, there can be a jump where they meet.
-5. **Unit detection in CPI.** A row counts as already-YoY only if its unit is exactly `Prev Year=100` or `%`. If CEIC changes a unit label, the row would get the YoY formula applied to a YoY rate, giving nonsense numbers without an error.
+5. **Unit detection in CPI and GDP.** A CPI row counts as already-YoY only if its unit is exactly `Prev Year=100` or `%`; a GDP column only if its unit is exactly `%` or `Prev Year=100`. If CEIC changes a unit label, the YoY formula is applied to a YoY rate, giving nonsense numbers without an error. For GDP, also check that every level column is real (constant-price) GDP: a nominal series gives nominal growth, which is too high for fast-inflating economies, and this raises no error either.
 6. **Partial group averages and totals.**
    - Forecasts re-weight when an economy is missing, so a group's figure can be based on fewer economies than usual.
    - The FSI's Asian Advanced Economies and ASEAN-4 simple averages also skip missing economies.
-   - The Section 2 group totals are sums, so an economy without data (e.g. one that hasn't reported the latest half-year's second quarter) is left out of that period's total. Quarterly GDP growth groups are left blank instead.7. **Region names differ between tables.** Matching across tables (e.g. in the dashboard's colour map) needs care:
+   - The Section 2 group totals are sums, so an economy without data (e.g. one that hasn't reported the latest half-year's second quarter) is left out of that period's total. Quarterly GDP growth groups are left blank instead.
+7. **Region names differ between tables.** Matching across tables (e.g. in the dashboard's colour map) needs care:
 
    | Table | Korea | Hong Kong | ASEAN group |
    |---|---|---|---|
